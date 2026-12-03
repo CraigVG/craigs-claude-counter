@@ -604,7 +604,8 @@ function resetsLine(u){
 }
 
 function rowFor(a){
-  const isRelogin = a.error === 'needs_relogin';
+  const isWrongLogin = !!a.identityMismatch;   // the row holds another account's login (server withholds usage)
+  const isRelogin = a.error === 'needs_relogin' || isWrongLogin;
   const isErrored = a.error && !isRelogin;
   const u = a.usage;
   const worst = u ? Math.max(u.session?.pct ?? 0, u.weekly?.pct ?? 0) : 0;
@@ -616,7 +617,8 @@ function rowFor(a){
   else if(worst <= 0) cls = 'idle';
 
   const tags = [];
-  if(isRelogin) tags.push(`<span class="tag relogin">needs re-login</span>`);
+  if(isWrongLogin) tags.push(`<span class="tag relogin" title="${esc(a.message||a.error)}">${esc(a.error)}</span>`);
+  else if(isRelogin) tags.push(`<span class="tag relogin">needs re-login</span>`);
   else if(a.stale) tags.push(`<span class="tag cached" title="${esc(a.message||'showing last-known data')}">cached</span>`);
   else if(isErrored) tags.push(`<span class="tag" title="${esc(a.message||a.error)}">unavailable</span>`);
 
@@ -731,7 +733,7 @@ function renderFleet(accounts){
 function buildSummary(accounts){
   const el = $('#summary');
   const live = accounts.filter(a => a.usage);
-  const relogin = accounts.filter(a => a.error === 'needs_relogin');
+  const relogin = accounts.filter(a => a.error === 'needs_relogin' || a.identityMismatch);
   let worst = null;
   for(const a of live){
     for(const k of ['session','weekly']){

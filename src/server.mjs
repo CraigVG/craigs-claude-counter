@@ -82,6 +82,25 @@ export async function ensureFresh(account, { oauth, credstore, now = Date.now(),
 // the next tick instead of waiting out the daily check (2: Ultra / Max rename).
 export const TIER_RULES = 2;
 
+// Identity guard. A row whose label is an email address must hold that
+// address's login. On 2026-12-03 the "dev-3@" row held dev-4@'s login (a
+// Re-login while the browser was signed in as dev-4@), showed dev-4@'s
+// numbers, and the Hive moved its fleet onto a seat that was really at 100%.
+// Free-text labels ("Craig team") are not checked.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function expectedEmail(label) {
+  const s = typeof label === 'string' ? label.trim() : '';
+  return EMAIL_RE.test(s) ? s.toLowerCase() : null;
+}
+// null when the login matches its label (or the label is not an email, or the
+// profile gave no email); otherwise { expected, actual } in lower case.
+export function identityMismatchFor(label, profileEmail) {
+  const expected = expectedEmail(label);
+  const actual = typeof profileEmail === 'string' && profileEmail.trim() ? profileEmail.trim().toLowerCase() : null;
+  if (!expected || !actual || expected === actual) return null;
+  return { expected, actual };
+}
+
 export function startBackgroundRefresh({ credstore, oauth, usage, locks, intervalMs = 30 * 60_000, refreshWithinMs = 60 * 60_000, tierEveryMs = 24 * 60 * 60_000, log = () => {} }) {
   const tick = async () => {
     let accounts = [];
@@ -97,13 +116,28 @@ export function startBackgroundRefresh({ credstore, oauth, usage, locks, interva
         }
         catch (e) { log(`refresh failed for ${a.label}: ${e.needsRelogin ? 'needs re-login' : (e.message || e)}`); continue; }
       }
-      if (!usage || !a.accessToken || (a.tierCheckedAt && a.tierRules === TIER_RULES && now - a.tierCheckedAt < tierEveryMs)) continue;
+      // An email-labelled row never identity-checked (or whose last check was
+      // lost to a racing token write) is checked now, not at the next daily tier check.
+      const identityDue = expectedEmail(a.label) && !a.identityCheckedAt;
+      if (!usage || !a.accessToken || (!identityDue && a.tierCheckedAt && a.tierRules === TIER_RULES && now - a.tierCheckedAt < tierEveryMs)) continue;
       try {
         const profile = await usage.fetchProfile(a.accessToken);
         const latest = await credstore.getAccount(a.id); // refreshed tokens may have landed meanwhile
         if (!latest) continue;
         if (profile.tier && profile.tier !== latest.tier) log(`${a.label} plan is now ${profile.tier} (was ${latest.tier || 'unknown'})`);
-        await credstore.putAccount({ ...latest, tier: profile.tier || latest.tier || null, tierCheckedAt: now, tierRules: TIER_RULES });
+        const next = { ...latest, tier: profile.tier || latest.tier || null, tierCheckedAt: now, tierRules: TIER_RULES };
+        if (expectedEmail(latest.label) && profile.email) {
+          const mm = identityMismatchFor(latest.label, profile.email);
+          next.identityCheckedAt = now;
+          if (mm) {
+            next.identityMismatch = { ...mm, checkedAt: now };
+            log(`IDENTITY MISMATCH: row ${latest.label} (${latest.id}) holds the login of ${mm.actual}; its usage is withheld until a Re-login as ${mm.expected}`);
+          } else {
+            if (latest.identityMismatch) log(`${latest.label} login matches its label again`);
+            delete next.identityMismatch;
+          }
+        }
+        await credstore.putAccount(next);
       } catch (e) { log(`plan check failed for ${a.label}: ${e.message || e}`); }
     }
   };
@@ -152,6 +186,12 @@ async function accountUsageOnce(account, deps) {
   const { oauth, credstore, usage, thresholds, cache, locks, cacheTtl = 180_000, cooldownMs = 120_000, now = Date.now(), gate = (fn) => fn(), random = Math.random } = deps;
   const jitter = () => 0.75 + 0.5 * random();
   const base = { id: account.id, label: account.label, tier: account.tier || null, login: loginInfo(account) };
+  // A row holding another account's login must not report numbers: they are
+  // the other account's, and the Hive selector would trust them.
+  const mm = account.identityMismatch;
+  if (mm && mm.actual) {
+    return { ...base, error: `login belongs to ${mm.actual}`, message: `this row is ${mm.expected} but holds the login of ${mm.actual}; Re-login signed in as ${mm.expected}`, usage: null, identityMismatch: mm };
+  }
   const cached = cache && cache.get(account.id);
   // Permanent auth failure: surface it (with dimmed last-known data) instead of
   // silently serving stale cache forever.
@@ -443,11 +483,21 @@ export function createServer(deps = {}) {
         // Auto-label from the account profile (email + plan); best-effort.
         let label = pending.label && pending.label !== 'Account' ? pending.label : null;
         let tier = null;
+        let identityCheckedAt;
         try {
           const profile = await usage.fetchProfile(tokens.accessToken);
+          // Refuse to store another account's login under an email label.
+          const mm = identityMismatchFor(label, profile.email);
+          if (mm) {
+            console.log(`[login] refused: row ${label} (${id}) signed in as ${mm.actual}`);
+            return sendJson(res, 409, { error: 'identity_mismatch', expected: mm.expected, actual: mm.actual,
+              message: `this row is ${mm.expected} but you signed in as ${mm.actual}. Sign out of claude.ai, sign in as ${mm.expected}, and Re-login again.` });
+          }
           label = label || profile.email || 'Account';
           tier = profile.tier;
+          if (expectedEmail(label) && profile.email) identityCheckedAt = Date.now();
         } catch {
+          // Profile unreachable: save, and the background loop checks identity at its next tick.
           label = label || 'Account';
         }
         await credstore.putAccount({
@@ -459,6 +509,7 @@ export function createServer(deps = {}) {
           refreshExpiresAt: tokens.refreshExpiresAt ?? null,
           loggedInAt: Date.now(),
           tier,
+          ...(identityCheckedAt ? { identityCheckedAt } : {}),
         });
         // Clear any stale cache / cooldown / in-flight lock for this account.
         usageCache.delete(id);

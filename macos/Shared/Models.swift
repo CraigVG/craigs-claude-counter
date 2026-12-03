@@ -102,8 +102,10 @@ struct AccountDTO: Decodable, Identifiable {
     var provider: String? = nil
 
     var name: String { label ?? id }
-    var isRelogin: Bool { error == "needs_relogin" }
-    var isErrored: Bool { error != nil && error != "needs_relogin" }
+    /// The row holds another account's login ("login belongs to x@y"); the engine withholds its usage.
+    var isWrongLogin: Bool { error?.hasPrefix("login belongs to ") == true }
+    var isRelogin: Bool { error == "needs_relogin" || isWrongLogin }
+    var isErrored: Bool { error != nil && !isRelogin }
     var worstPct: Double {
         guard let u = usage else { return 0 }
         return max(u.session?.pct ?? 0, u.weekly?.pct ?? 0)
