@@ -7,7 +7,7 @@ import { loadConfig, REFRESH_SKEW_MS } from './config.mjs';
 import { createCredStore, newAccountId } from './credstore.mjs';
 import * as oauthLib from './oauth.mjs';
 import * as usageLib from './usage.mjs';
-import { createCodexSource } from './codex.mjs';
+import { createCodexSource, findCodexHomes } from './codex.mjs';
 import { createGeminiSource } from './gemini.mjs';
 import { createHistory, startUsagePoller, parseTime, parseStep, summarize, toCsv, usageFromRecord, latestPerAccount, fleetHistory } from './history.mjs';
 import { computeFleet, DEFAULT_WEIGHTS } from './fleet.mjs';
@@ -268,9 +268,10 @@ export function createServer(deps = {}) {
   const gate = deps.gate || makeGate(config.upstreamConcurrency ?? 3); // caps upstream usage calls in flight
   const random = deps.random || Math.random;
   const thresholds = { warnPct: config.warnPct, critPct: config.critPct };
-  // Codex usage (separate from `accounts`; see src/codex.mjs). Tests pass none.
+  // Codex usage, one entry per ChatGPT account across the Codex homes
+  // (separate from `accounts`; see src/codex.mjs). Tests pass none.
   const codex = deps.codex !== undefined ? deps.codex
-    : (config.codexEnabled ? createCodexSource({ ttlMs: config.cacheTtlMs ?? 180_000, thresholds, log: (m) => console.log(m) }) : null);
+    : (config.codexEnabled ? createCodexSource({ homes: () => findCodexHomes(), ttlMs: config.cacheTtlMs ?? 180_000, thresholds, log: (m) => console.log(m) }) : null);
   // Gemini usage through the Antigravity CLI (see src/gemini.mjs), same shape.
   const gemini = deps.gemini !== undefined ? deps.gemini
     : (config.geminiEnabled ? createGeminiSource({ ttlMs: config.cacheTtlMs ?? 180_000, thresholds, log: (m) => console.log(m) }) : null);

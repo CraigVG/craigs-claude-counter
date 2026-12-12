@@ -634,7 +634,7 @@ function rowFor(a){
   return `<div class="grid row ${cls}" data-id="${esc(a.id)}">
     <div class="tick"><span></span></div>
     <div class="acct">
-      <button type="button" class="email" data-hist title="${esc(a.label||a.id)}: show usage over time">${esc(a.label||a.id)}</button>
+      <button type="button" class="email" data-hist title="${esc(a.label||a.id)}: show usage over time${a.codexHomes?.length ? esc('\nCodex homes: ' + a.codexHomes.join(', ')) : ''}">${esc(a.label||a.id)}</button>
       ${tags.length ? `<span class="tags">${tags.join('')}</span>` : ''}
     </div>
     <div class="plan">${a.tier ? `<span class="pill" title="${esc(a.tier)}">${esc(a.provider === 'codex' ? a.tier.replace(/^Codex /, '') : a.tier)}</span>` : '<span class="pill" style="color:var(--ink-4)">—</span>'}</div>
@@ -867,7 +867,9 @@ function demoData(){
     );
   }
   const codex = [{ id: 'codex:demo', provider: 'codex', label: 'Codex · you@example.com', email: 'you@example.com', tier: 'Codex Pro',
-    usage: { session: win(34, 140), weekly: win(41, 4200), weeklyModels: [], overage: null, credits: { balance: 12840, unlimited: false, hasCredits: true } } }];
+    usage: { session: win(34, 140), weekly: win(41, 4200), weeklyModels: [], overage: null, credits: { balance: 12840, unlimited: false, hasCredits: true } }, codexHomes: ['~/.codex'] },
+    { id: 'codex:demo2', provider: 'codex', label: 'Codex · team@example.com', email: 'team@example.com', tier: 'Codex Pro Max',
+    usage: { session: null, weekly: win(96, 2900), weeklyModels: [], overage: null, credits: { balance: 0, unlimited: false, hasCredits: false } }, codexHomes: ['~/.codex-team', '~/.codex-work'] }];
   const gemini = [{ id: 'gemini:default', provider: 'gemini', label: 'Gemini', email: null, tier: 'Gemini',
     usage: { session: win(12, 190), weekly: win(27, 6100), weeklyModels: [], overage: null, credits: null } }];
   return { generatedAt: new Date(now).toISOString(), accounts, codex, gemini };

@@ -9,7 +9,7 @@
 // served separately (`codex` in /api/usage, not in `accounts`) because other
 // tools read `accounts` as the list of Claude seats.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { severityFor } from './usage.mjs';
@@ -27,7 +27,7 @@ export function findCodexBin(env = process.env, exists = existsSync) {
   return candidates.find((p) => exists(p)) || 'codex';
 }
 
-const PLAN_NAMES = { pro: 'Pro', promax: 'Pro Max', plus: 'Plus', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' };
+const PLAN_NAMES = { pro: 'Pro', promax: 'Pro Max', prolite: 'Pro Lite', plus: 'Plus', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' };
 export const codexTier = (planType) => `Codex ${PLAN_NAMES[String(planType || '').toLowerCase()] || planType || 'plan'}`;
 
 // One Codex rate-limit window -> the { pct, resetsAt, severity, active } shape
@@ -162,10 +162,54 @@ export function createCliSource({ read, entryFrom, tag, ttlMs = 180_000, random 
   return { get, status: () => ({ unavailable, fetchedAt: last ? new Date(last.fetchedAt).toISOString() : null }) };
 }
 
-export function createCodexSource({ read = readCodex, ttlMs = 180_000, thresholds, random = Math.random, log = () => {} } = {}) {
+// The Codex homes (CODEX_HOME directories) to read. Each home holds its own
+// ChatGPT sign-in, so a Mac can run Codex on several accounts (2026-12: the
+// Hive Mac has ~/.codex, ~/.codex-t3 and ~/.codex-ddb, two of them on one
+// account). CLAUDE_USAGE_CODEX_HOMES (comma-separated) wins, then CODEX_HOME
+// alone; otherwise ~/.codex plus every ~/.codex-* that has a sign-in file.
+// Only the file's existence is checked: it is never opened.
+export function findCodexHomes(env = process.env, { home = homedir(), exists = existsSync, readdir = readdirSync } = {}) {
+  const expand = (p) => (p === '~' ? home : p.startsWith('~/') ? join(home, p.slice(2)) : p);
+  if (env.CLAUDE_USAGE_CODEX_HOMES) return [...new Set(env.CLAUDE_USAGE_CODEX_HOMES.split(',').map((p) => p.trim()).filter(Boolean).map(expand))];
+  if (env.CODEX_HOME) return [env.CODEX_HOME];
+  let names = [];
+  try { names = readdir(home); } catch { /* unreadable home: ~/.codex only */ }
+  const extra = names.filter((n) => n.startsWith('.codex-')).sort().map((n) => join(home, n)).filter((d) => exists(join(d, 'auth.json')));
+  // ~/.codex is always read, as before: Codex may keep its login in the keychain.
+  return [join(home, '.codex'), ...extra];
+}
+
+// One board row per ChatGPT account. Every home gets its own cached reader;
+// homes signed in to the same account (same email, else same id) fold into one
+// row, preferring a fresh read over a stale one, and the row lists its homes.
+// `homes` is a list or a function returning one (re-read on every get, so a
+// new sign-in shows up without a restart); the default reads CODEX_HOME.
+export function createCodexSource({ homes = [undefined], read = readCodex, ttlMs = 180_000, thresholds, random = Math.random, log = () => {} } = {}) {
   const entryFrom = (out) => {
     if (!out.rateLimits) throw new Error('no rate limits (not signed in?)');
     return codexEntry(out, thresholds);
   };
-  return createCliSource({ read, entryFrom, tag: 'codex', ttlMs, random, log });
+  const sources = new Map(); // home -> cli source
+  const sourceFor = (h) => {
+    if (!sources.has(h)) {
+      const tag = h ? `codex ${h.replace(homedir(), '~')}` : 'codex';
+      sources.set(h, createCliSource({ read: () => read(h ? { codexHome: h } : undefined), entryFrom, tag, ttlMs, random, log }));
+    }
+    return sources.get(h);
+  };
+  const get = async () => {
+    const list = typeof homes === 'function' ? homes() : homes;
+    const reads = await Promise.all(list.map((h) => sourceFor(h).get().then((es) => es.map((e) => ({ e, h }))).catch(() => [])));
+    const rows = new Map(); // account key -> entry
+    for (const { e, h } of reads.flat()) {
+      const key = e.email || e.id;
+      const at = h ? h.replace(homedir(), '~') : null;
+      const prev = rows.get(key);
+      if (!prev) { rows.set(key, { ...e, codexHomes: at ? [at] : [] }); continue; }
+      const codexHomes = at ? [...prev.codexHomes, at] : prev.codexHomes;
+      rows.set(key, prev.stale && !e.stale ? { ...e, codexHomes } : { ...prev, codexHomes });
+    }
+    return [...rows.values()];
+  };
+  return { get, status: () => [...sources.entries()].map(([h, s]) => ({ home: h || null, ...s.status() })) };
 }
