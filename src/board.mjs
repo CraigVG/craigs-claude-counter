@@ -102,7 +102,7 @@ export function sortAccounts(accounts, sort = DEFAULT_SORT, thresholds) {
 // the account in place). Returns 'needed', 'due' or null.
 export const RELOGIN_AHEAD_MS = 14 * 24 * 60 * 60_000;
 export function reloginOffered(a, now = Date.now()) {
-  if (a && a.error === 'needs_relogin') return 'needed';
+  if (a && (a.error === 'needs_relogin' || a.identityMismatch)) return 'needed'; // dead login, or another account's login
   const due = a && a.login && a.login.reloginDueAt;
   if (typeof due === 'number' && Number.isFinite(due) && due - now <= RELOGIN_AHEAD_MS) return 'due';
   return null;
